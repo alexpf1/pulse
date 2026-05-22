@@ -1,14 +1,44 @@
-## What it does
+# git·pulse 💓
  
-Paste any public GitHub URL and get a scored health report in seconds:
+> Instantly visualize any public GitHub repository's health — commit velocity, issue pressure, contributor diversity, and a composite score.
  
-- **Health score (0–100)** — composite of five weighted signals
-- **Commit activity** — 52-week sparkline showing rhythm over time
-- **Issue pressure** — open issues relative to repo size
-- **PR throughput** — merged PR count as a community engagement signal
-- **Contributor breakdown** — top 8 contributors with relative commit bars
-- **Recency** — color-coded freshness of last push
-No login. No API key required for public repos (GitHub's unauthenticated limit: 60 req/hr).
+**[Live demo →](https://your-url.azurestaticapps.net)**
+ 
+---
+ 
+## Architecture
+ 
+```
+┌─────────────────────────┐        ┌──────────────────────────────┐
+│   Frontend (Vite/JS)    │  HTTP  │  Backend (Spring Boot / Java) │
+│   GitHub Pages /        │ ─────► │  Azure App Service            │
+│   Azure Static Web Apps │        │  GET /api/repo/{owner}/{repo} │
+└─────────────────────────┘        └──────────────┬───────────────┘
+                                                   │ GitHub REST API v3
+                                                   ▼
+                                          github.com/api
+```
+ 
+The Spring Boot backend:
+- Fans out 4 concurrent GitHub API calls per request (repo info, contributors, commit activity, merged PRs)
+- Computes the health score server-side
+- Caches results for 5 minutes (Caffeine)
+- Returns a single clean JSON response
+The Vite frontend is a thin rendering layer — no business logic.
+ 
+---
+ 
+## Health score (0–100)
+ 
+Each signal contributes up to 20 points:
+ 
+| Signal | What it measures |
+|--------|-----------------|
+| **Recency** | Days since last push |
+| **Issue ratio** | Open issues ÷ stars |
+| **PR throughput** | Total merged PRs |
+| **Contributors** | Contributor diversity |
+| **Commit rhythm** | Active weeks out of last 26 |
  
 ---
  
@@ -16,81 +46,122 @@ No login. No API key required for public repos (GitHub's unauthenticated limit: 
  
 | Layer | Choice |
 |-------|--------|
-| Frontend | Vanilla JS (ES modules) |
-| Build | Vite 5 |
-| Hosting | Azure Static Web Apps |
+| Backend language | Java 21 |
+| Backend framework | Spring Boot 3.2 |
+| Caching | Caffeine (in-memory, 5 min TTL) |
+| Frontend build | Vite 5 |
+| Frontend language | Vanilla JS (ES modules) |
+| Backend hosting | Azure App Service |
+| Frontend hosting | GitHub Pages |
 | CI/CD | GitHub Actions |
-| API | GitHub REST API v3 (unauthenticated) |
- 
----
- 
-## Score methodology
- 
-Each signal contributes up to 20 points:
- 
-| Signal | What it measures |
-|--------|-----------------|
-| **Recency** | Days since last commit |
-| **Issue ratio** | Open issues ÷ stars (engagement proxy) |
-| **PR throughput** | Total merged PRs |
-| **Contributors** | Contributor count diversity |
-| **Commit rhythm** | Active weeks out of last 26 |
+| API | GitHub REST API v3 |
  
 ---
  
 ## Running locally
  
+### Backend
+ 
 ```bash
-git clone https://github.com/your-username/git-pulse.git
-cd git-pulse
+cd backend
+./mvnw spring-boot:run
+# API available at http://localhost:8080
+# Try: curl http://localhost:8080/api/repo/facebook/react
+```
+ 
+Optional — set a GitHub token to raise rate limits from 60 to 5,000 req/hr:
+ 
+```bash
+GITHUB_TOKEN=ghp_your_token ./mvnw spring-boot:run
+```
+ 
+### Frontend
+ 
+```bash
+cd frontend
 npm install
 npm run dev
+# Proxies /api → http://localhost:8080 automatically
 ```
  
 Open http://localhost:5173
- 
-### Optional: raise the rate limit
- 
-Create `.env.local` with a GitHub personal access token (no scopes needed for public repos):
- 
-```
-VITE_GITHUB_TOKEN=ghp_your_token_here
-```
- 
-This raises the limit from 60 to 5,000 requests/hour.
  
 ---
  
 ## Deploying
  
-### Azure Static Web Apps (recommended)
+### Backend → Azure App Service
  
-1. Create a Static Web App in the [Azure Portal](https://portal.azure.com)
-2. Connect your GitHub repo — Azure will create the workflow automatically
-3. Copy the deployment token to `Settings → Secrets → AZURE_STATIC_WEB_APPS_API_TOKEN`
-4. Push to `main` — CI/CD handles the rest
-### GitHub Pages
+1. Create an App Service (Java 21, Linux) in the [Azure Portal](https://portal.azure.com)
+2. Download the **Publish Profile** from the App Service overview
+3. Add it as a repo secret: `AZURE_PUBLISH_PROFILE`
+4. Add your App Service name as: `AZURE_APP_NAME`
+5. Optionally add `GITHUB_TOKEN` as an App Service environment variable
+6. Push to `main` — CI/CD in `backend/.github/workflows/deploy.yml` handles the rest
+### Frontend → GitHub Pages
  
-1. Go to repo **Settings → Pages → Source → GitHub Actions**
-2. Update `vite.config.js`: set `base: '/git-pulse/'`
-3. Push to `main`
+1. Repo Settings → Pages → Source: **GitHub Actions**
+2. Add secret `VITE_API_BASE` = your App Service URL (e.g. `https://git-pulse-api.azurewebsites.net`)
+3. Push to `main` — `frontend/.github/workflows/pages-deploy.yml` handles it
 ---
  
 ## Project structure
  
 ```
 git-pulse/
-├── index.html
-├── src/
-│   ├── main.js       # App entry — DOM wiring & rendering
-│   ├── api.js        # GitHub API client
-│   ├── score.js      # Health score computation
-│   └── style.css     # All styles (CSS variables + animations)
-├── .github/
-│   └── workflows/
-│       ├── azure-deploy.yml
-│       └── pages-deploy.yml
-├── staticwebapp.config.json
-└── vite.config.js
+├── backend/                          # Spring Boot API
+│   ├── src/main/java/dev/gitpulse/
+│   │   ├── GitPulseApplication.java  # Entry point
+│   │   ├── controller/
+│   │   │   └── RepoController.java   # GET /api/repo/{owner}/{repo}
+│   │   ├── service/
+│   │   │   ├── GitHubClient.java     # GitHub API calls
+│   │   │   ├── RepoService.java      # Orchestration + caching
+│   │   │   └── ScoreService.java     # Health score logic
+│   │   ├── model/
+│   │   │   └── RepoReport.java       # Response record
+│   │   └── config/
+│   │       └── AppConfig.java        # CORS + RestTemplate
+│   ├── src/test/...                  # JUnit 5 unit tests
+│   ├── pom.xml
+│   └── .github/workflows/deploy.yml
+│
+└── frontend/                         # Vite frontend
+    ├── src/
+    │   ├── main.js                   # App entry + rendering
+    │   └── style.css
+    ├── index.html
+    ├── vite.config.js                # Dev proxy → localhost:8080
+    └── .github/workflows/pages-deploy.yml
 ```
  
+---
+ 
+## API reference
+ 
+```
+GET /api/repo/{owner}/{repo}
+```
+ 
+Example response (abbreviated):
+ 
+```json
+{
+  "fullName": "facebook/react",
+  "healthScore": 82,
+  "scoreBreakdown": {
+    "recency": 20,
+    "issueRatio": 16,
+    "prThroughput": 20,
+    "contributors": 20,
+    "commitRhythm": 6
+  },
+  "verdict": "This repo is thriving...",
+  "contributors": [...],
+  "weeklyCommits": [12, 8, 0, 24, ...]
+}
+```
+ 
+```
+GET /actuator/health   → {"status":"UP"}
+```
