@@ -2,8 +2,6 @@
  
 > Instantly visualize any public GitHub repository's health — commit velocity, issue pressure, contributor diversity, and a composite score.
  
-**[Live demo →](https://your-url.azurestaticapps.net)**
- 
 ---
  
 ## Architecture
